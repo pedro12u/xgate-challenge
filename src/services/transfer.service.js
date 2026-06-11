@@ -10,6 +10,8 @@ function transfer({ fromAccountId, toAccountId, amount, currency, idempotencyKey
   if (cached) return { result: cached.result, statusCode: 200 }
 
   requireString(idempotencyKey, 'idempotencyKey')
+  requireString(fromAccountId, 'fromAccountId')
+  requireString(toAccountId, 'toAccountId')
   requirePositiveInt(amount, 'amount')
   requireString(currency, 'currency')
   requireString(description, 'description')

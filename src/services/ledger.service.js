@@ -19,6 +19,13 @@ function appendEntry({ accountId, type, amount, currency, balanceBefore, balance
   return entry
 }
 
+// non-numeric input falls back to the default instead of producing NaN,
+// which would silently slice an empty page
+function toInt(value, fallback) {
+  const n = Number.parseInt(value, 10)
+  return Number.isNaN(n) ? fallback : n
+}
+
 function getEntries(accountId, { currency, from, to, limit, offset } = {}) {
   const all = store.ledger.get(accountId) || []
 
@@ -28,11 +35,11 @@ function getEntries(accountId, { currency, from, to, limit, offset } = {}) {
   if (to)       filtered = filtered.filter(e => new Date(e.createdAt) <= new Date(to))
 
   const total = filtered.length
-  const parsedLimit  = Math.min(Number.isInteger(limit)  ? limit  : parseInt(limit  ?? '50', 10), 200)
-  const parsedOffset = Math.max(Number.isInteger(offset) ? offset : parseInt(offset ?? '0',  10), 0)
+  const parsedLimit  = Math.min(Math.max(toInt(limit ?? 50, 50), 1), 200)
+  const parsedOffset = Math.max(toInt(offset ?? 0, 0), 0)
 
   const entries = filtered.slice(parsedOffset, parsedOffset + parsedLimit)
-  return { entries, total }
+  return { entries, total, limit: parsedLimit, offset: parsedOffset }
 }
 
 module.exports = { appendEntry, getEntries }

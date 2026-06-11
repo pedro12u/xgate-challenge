@@ -78,4 +78,18 @@ describe('getEntries', () => {
     expect(total).toBe(3)
     expect(entries).toHaveLength(0)
   })
+
+  it('falls back to defaults for non-numeric limit/offset', () => {
+    const { entries, total, limit, offset } = ledgerService.getEntries('acc_1', { limit: 'abc', offset: 'xyz' })
+    expect(total).toBe(3)
+    expect(entries).toHaveLength(3)
+    expect(limit).toBe(50)
+    expect(offset).toBe(0)
+  })
+
+  it('returns the parsed limit and offset for the response envelope', () => {
+    const { limit, offset } = ledgerService.getEntries('acc_1', { limit: '2', offset: '1' })
+    expect(limit).toBe(2)
+    expect(offset).toBe(1)
+  })
 })

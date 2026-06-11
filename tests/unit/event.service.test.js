@@ -79,6 +79,19 @@ describe('idempotency', () => {
     expect(acc.balances.BRL.available).toBe(balanceAfterFirst) // no second mutation
     expect(store.ledger.get('acc_1')).toHaveLength(1) // no second ledger entry
   })
+
+  it('cached result preserves balances at processing time, not a live reference', () => {
+    makeAccount()
+    const first = eventService.processEvent(baseEvent({ idempotencyKey: 'snap1', amount: 10000 }))
+    expect(first.balances.BRL.available).toBe(110000)
+
+    // a later event mutates the account balance
+    eventService.processEvent(baseEvent({ idempotencyKey: 'snap2', amount: 50000 }))
+
+    // replaying the first key must return the balance as it was at processing time
+    const replay = eventService.processEvent(baseEvent({ idempotencyKey: 'snap1' }))
+    expect(replay.balances.BRL.available).toBe(110000)
+  })
 })
 
 // --- VALIDATION ---
@@ -155,6 +168,19 @@ describe('WITHDRAWAL_CONFIRMED', () => {
   it('throws 400 when referenceId points to non-WITHDRAWAL_CREATED event', () => {
     eventService.processEvent(baseEvent({ idempotencyKey: 'dep1' }))
     expect(() => eventService.processEvent(baseEvent({ type: 'WITHDRAWAL_CONFIRMED', idempotencyKey: 'conf3', referenceId: 'dep1' }))).toThrow(new AppError('referenceId must point to a WITHDRAWAL_CREATED event', 400))
+  })
+
+  it('throws 422 when referenced withdrawal belongs to a different account', () => {
+    makeAccount('acc_2', { balances: { BRL: { available: 0, blocked: 50000 } } })
+    expect(() => eventService.processEvent(baseEvent({
+      type: 'WITHDRAWAL_CONFIRMED', accountId: 'acc_2', idempotencyKey: 'conf4', referenceId: 'wc1',
+    }))).toThrow(new AppError('referenceId belongs to a different account', 422))
+  })
+
+  it('throws 422 when amount differs from the referenced withdrawal', () => {
+    expect(() => eventService.processEvent(baseEvent({
+      type: 'WITHDRAWAL_CONFIRMED', idempotencyKey: 'conf5', referenceId: 'wc1', amount: 5000,
+    }))).toThrow(new AppError('amount does not match the referenced withdrawal', 422))
   })
 })
 

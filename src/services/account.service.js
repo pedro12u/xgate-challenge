@@ -5,6 +5,7 @@ const { requireString, requirePositiveInt, requireOneOf, requireCurrencies } = r
 const ledgerService = require('./ledger.service')
 
 function createAccount({ companyId, name, currencies }) {
+  requireString(companyId, 'companyId')
   requireString(name, 'name')
   requireCurrencies(currencies, 'currencies')
   if (!store.companies.has(companyId)) throw new AppError('Company not found', 404)
@@ -39,14 +40,8 @@ function getBalance(accountId) {
 
 function getStatement(accountId, filters) {
   const account = getAccount(accountId)
-  const { entries, total } = ledgerService.getEntries(accountId, filters)
-  return {
-    accountId: account.id,
-    total,
-    limit: Math.min(parseInt(filters.limit ?? '50', 10), 200),
-    offset: Math.max(parseInt(filters.offset ?? '0', 10), 0),
-    entries,
-  }
+  const { entries, total, limit, offset } = ledgerService.getEntries(accountId, filters)
+  return { accountId: account.id, total, limit, offset, entries }
 }
 
 function createAdjustment(accountId, { amount, currency, type, reason }) {

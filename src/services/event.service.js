@@ -7,6 +7,20 @@ const externalProvider = require('../providers/external.fake')
 
 const VALID_TYPES = ['DEPOSIT_PAID', 'WITHDRAWAL_CREATED', 'WITHDRAWAL_CONFIRMED', 'WITHDRAWAL_FAILED', 'REVERSAL', 'ADJUSTMENT']
 
+// referenceId is the idempotencyKey of the original WITHDRAWAL_CREATED event.
+// The reference must match account, currency, and amount — otherwise a confirm/fail
+// could mutate blocked balance against the wrong withdrawal.
+function resolveWithdrawalReference(referenceId, { accountId, amount, currency }) {
+  requireString(referenceId, 'referenceId')
+  const refEvent = store.events.get(referenceId)
+  if (!refEvent) throw new AppError('Referenced event not found', 404)
+  if (refEvent.type !== 'WITHDRAWAL_CREATED') throw new AppError('referenceId must point to a WITHDRAWAL_CREATED event', 400)
+  if (refEvent.accountId !== accountId) throw new AppError('referenceId belongs to a different account', 422)
+  if (refEvent.currency !== currency) throw new AppError('referenceId currency does not match', 422)
+  if (refEvent.amount !== amount) throw new AppError('amount does not match the referenced withdrawal', 422)
+  return refEvent
+}
+
 function processEvent(data) {
   const { type, accountId, amount, currency, idempotencyKey, description, referenceId, originalEventId, adjustmentType, reason } = data
 
@@ -15,6 +29,7 @@ function processEvent(data) {
   if (cached) return cached.result
 
   requireOneOf(type, VALID_TYPES, 'type')
+  requireString(accountId, 'accountId')
   requirePositiveInt(amount, 'amount')
   requireString(currency, 'currency')
   requireString(idempotencyKey, 'idempotencyKey')
@@ -52,20 +67,14 @@ function processEvent(data) {
   }
 
   else if (type === 'WITHDRAWAL_CONFIRMED') {
-    requireString(referenceId, 'referenceId')
-    const refEvent = store.events.get(referenceId)
-    if (!refEvent) throw new AppError('Referenced event not found', 404)
-    if (refEvent.type !== 'WITHDRAWAL_CREATED') throw new AppError('referenceId must point to a WITHDRAWAL_CREATED event', 400)
+    resolveWithdrawalReference(referenceId, { accountId, amount, currency })
     if (account.balances[currency].blocked < amount) throw new AppError('Insufficient blocked balance', 422)
     account.balances[currency].blocked -= amount
     // no ledger entry — available did not change
   }
 
   else if (type === 'WITHDRAWAL_FAILED') {
-    requireString(referenceId, 'referenceId')
-    const refEvent = store.events.get(referenceId)
-    if (!refEvent) throw new AppError('Referenced event not found', 404)
-    if (refEvent.type !== 'WITHDRAWAL_CREATED') throw new AppError('referenceId must point to a WITHDRAWAL_CREATED event', 400)
+    resolveWithdrawalReference(referenceId, { accountId, amount, currency })
     if (account.balances[currency].blocked < amount) throw new AppError('Insufficient blocked balance', 422)
     const balanceBefore = account.balances[currency].available
     account.balances[currency].blocked -= amount
@@ -122,7 +131,9 @@ function processEvent(data) {
     idempotencyKey,
     status: 'processed',
     ledgerEntryId: ledgerEntry ? ledgerEntry.id : null,
-    balances: account.balances,
+    // deep copy: the cached idempotency result must reflect balances at processing
+    // time, not a live reference that later events would mutate
+    balances: structuredClone(account.balances),
   }
 
   event.result = result
