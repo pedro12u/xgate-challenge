@@ -18,6 +18,7 @@ app.use('/accounts', accountRoutes)
 app.use('/events', eventRoutes)
 app.use('/transfers', transferRoutes)
 
+app.use((req, res) => res.status(404).json({ error: 'Not found', statusCode: 404 }))
 app.use(errorMiddleware)
 
 module.exports = app
