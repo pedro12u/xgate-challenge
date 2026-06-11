@@ -113,8 +113,8 @@ A cada evento, snapshot e ledger são atualizados **na mesma chamada síncrona**
 | `currency` | todos |
 | `idempotencyKey` | todos |
 | `description` | todos |
-| `referenceId` | WITHDRAWAL_CONFIRMED, WITHDRAWAL_FAILED |
-| `originalEventId` | REVERSAL |
+| `referenceId` | WITHDRAWAL_CONFIRMED, WITHDRAWAL_FAILED — deve ser o `idempotencyKey` do evento `WITHDRAWAL_CREATED` original (não o `eventId` retornado pela API) |
+| `originalEventId` | REVERSAL — referência livre (não precisa existir no store; aceita eventos históricos) |
 | `adjustmentType` | ADJUSTMENT (CREDIT ou DEBIT) |
 | `reason` | ADJUSTMENT |
 
