@@ -1,0 +1,231 @@
+{
+  "info": {
+    "name": "XGate Ledger API",
+    "description": "Collection completa para testar a XGate Ledger API. Execute os requests em ordem para um fluxo completo: criar empresa → criar contas → depósito → saque → transferência → ajuste manual.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000", "type": "string" },
+    { "key": "companyId", "value": "", "type": "string" },
+    { "key": "accountId", "value": "", "type": "string" },
+    { "key": "accountId2", "value": "", "type": "string" }
+  ],
+  "item": [
+    {
+      "name": "Health Check",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/health",
+        "description": "Verifica se a API está no ar"
+      }
+    },
+    {
+      "name": "Criar Empresa",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "if (pm.response.code === 201) {",
+              "  pm.collectionVariables.set('companyId', pm.response.json().id);",
+              "  console.log('companyId:', pm.response.json().id);",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/companies",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Acme Corp\",\n  \"document\": \"12.345.678/0001-00\"\n}"
+        },
+        "description": "Cadastra uma empresa. O ID é salvo em {{companyId}} para uso nos próximos requests."
+      }
+    },
+    {
+      "name": "Criar Conta Principal",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "if (pm.response.code === 201) {",
+              "  pm.collectionVariables.set('accountId', pm.response.json().id);",
+              "  console.log('accountId:', pm.response.json().id);",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/accounts",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"name\": \"Conta Principal\",\n  \"currencies\": [\"BRL\", \"USDT\"]\n}"
+        },
+        "description": "Cria conta com saldo zerado. O ID é salvo em {{accountId}}."
+      }
+    },
+    {
+      "name": "Criar Conta Secundária",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "if (pm.response.code === 201) {",
+              "  pm.collectionVariables.set('accountId2', pm.response.json().id);",
+              "  console.log('accountId2:', pm.response.json().id);",
+              "}"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/accounts",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"companyId\": \"{{companyId}}\",\n  \"name\": \"Conta Secundária\",\n  \"currencies\": [\"BRL\"]\n}"
+        },
+        "description": "Conta de destino para transferências. Salva em {{accountId2}}."
+      }
+    },
+    {
+      "name": "Depósito (DEPOSIT_PAID)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/events",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"type\": \"DEPOSIT_PAID\",\n  \"accountId\": \"{{accountId}}\",\n  \"amount\": 100000,\n  \"currency\": \"BRL\",\n  \"idempotencyKey\": \"dep_001\",\n  \"description\": \"Depósito via Pix\"\n}"
+        },
+        "description": "Credita R$ 1.000,00 (100000 centavos) na conta principal."
+      }
+    },
+    {
+      "name": "Consultar Saldo",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/accounts/{{accountId}}/balance",
+        "description": "Retorna snapshot do saldo atual (O(1))."
+      }
+    },
+    {
+      "name": "Criar Saque (WITHDRAWAL_CREATED)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/events",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"type\": \"WITHDRAWAL_CREATED\",\n  \"accountId\": \"{{accountId}}\",\n  \"amount\": 20000,\n  \"currency\": \"BRL\",\n  \"idempotencyKey\": \"wdw_001\",\n  \"description\": \"Saque TED\"\n}"
+        },
+        "description": "Bloqueia R$ 200,00. available -= 20000, blocked += 20000."
+      }
+    },
+    {
+      "name": "Confirmar Saque (WITHDRAWAL_CONFIRMED)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/events",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"type\": \"WITHDRAWAL_CONFIRMED\",\n  \"accountId\": \"{{accountId}}\",\n  \"amount\": 20000,\n  \"currency\": \"BRL\",\n  \"idempotencyKey\": \"conf_001\",\n  \"referenceId\": \"wdw_001\",\n  \"description\": \"Saque TED confirmado\"\n}"
+        },
+        "description": "Efetiva o saque. blocked -= 20000. Sem entrada de ledger (available não muda)."
+      }
+    },
+    {
+      "name": "Extrato da Conta",
+      "request": {
+        "method": "GET",
+        "url": {
+          "raw": "{{baseUrl}}/accounts/{{accountId}}/statement?currency=BRL&limit=10&offset=0",
+          "query": [
+            { "key": "currency", "value": "BRL" },
+            { "key": "limit", "value": "10" },
+            { "key": "offset", "value": "0" }
+          ]
+        },
+        "description": "Extrato paginado. Suporta filtros: currency, from, to, limit, offset."
+      }
+    },
+    {
+      "name": "Transferência entre Contas",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/transfers",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"fromAccountId\": \"{{accountId}}\",\n  \"toAccountId\": \"{{accountId2}}\",\n  \"amount\": 10000,\n  \"currency\": \"BRL\",\n  \"idempotencyKey\": \"trf_001\",\n  \"description\": \"Transferência interna\"\n}"
+        },
+        "description": "Transfere R$ 100,00. Retorna 201 na criação, 200 em replay idempotente."
+      }
+    },
+    {
+      "name": "Estorno (REVERSAL)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/events",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"type\": \"REVERSAL\",\n  \"accountId\": \"{{accountId}}\",\n  \"amount\": 5000,\n  \"currency\": \"BRL\",\n  \"idempotencyKey\": \"rev_001\",\n  \"originalEventId\": \"dep_001\",\n  \"description\": \"Estorno por solicitação do cliente\"\n}"
+        },
+        "description": "Estorna R$ 50,00. originalEventId referencia o evento original (não precisa existir no store)."
+      }
+    },
+    {
+      "name": "Ajuste Manual (CREDIT)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/accounts/{{accountId}}/adjustments",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"amount\": 1000,\n  \"currency\": \"BRL\",\n  \"type\": \"CREDIT\",\n  \"reason\": \"Correção de divergência operacional\"\n}"
+        },
+        "description": "Ajuste manual por operador. Sem idempotência — cada chamada gera uma entrada de ledger. reason é obrigatório."
+      }
+    },
+    {
+      "name": "Ajuste Externo (ADJUSTMENT via /events)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/events",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"type\": \"ADJUSTMENT\",\n  \"accountId\": \"{{accountId}}\",\n  \"amount\": 500,\n  \"currency\": \"BRL\",\n  \"adjustmentType\": \"CREDIT\",\n  \"reason\": \"Bônus de onboarding\",\n  \"idempotencyKey\": \"adj_001\",\n  \"description\": \"Ajuste operacional externo\"\n}"
+        },
+        "description": "Ajuste via sistema externo. Tem idempotência por chave. metadata.source = 'external'."
+      }
+    },
+    {
+      "name": "Replay Idempotente (Depósito duplicado)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/events",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"type\": \"DEPOSIT_PAID\",\n  \"accountId\": \"{{accountId}}\",\n  \"amount\": 100000,\n  \"currency\": \"BRL\",\n  \"idempotencyKey\": \"dep_001\",\n  \"description\": \"Depósito via Pix\"\n}"
+        },
+        "description": "Mesma idempotencyKey do primeiro depósito. Retorna o resultado original sem reprocessar — saldo não muda."
+      }
+    }
+  ]
+}
