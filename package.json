@@ -1,0 +1,21 @@
+{
+  "name": "xgate-ledger-challenge",
+  "version": "1.0.0",
+  "description": "XGate Technical Challenge - Ledger & Global Account API",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "nodemon src/server.js",
+    "test": "jest",
+    "test:coverage": "jest --coverage"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "uuid": "^9.0.0"
+  },
+  "devDependencies": {
+    "jest": "^30.4.2",
+    "nodemon": "^3.0.1",
+    "supertest": "^7.2.2"
+  }
+}
