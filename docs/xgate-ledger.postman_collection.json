@@ -176,6 +176,19 @@
       }
     },
     {
+      "name": "Conversão de Moeda (CONVERSION)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/events",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"type\": \"CONVERSION\",\n  \"accountId\": \"{{accountId}}\",\n  \"amount\": 50000,\n  \"currency\": \"BRL\",\n  \"toCurrency\": \"USDT\",\n  \"idempotencyKey\": \"cv_001\",\n  \"description\": \"Conversão BRL para USDT\"\n}"
+        },
+        "description": "Converte R$ 500,00 de BRL para USDT na conta global. Debita a origem e credita o destino com o valor convertido pela taxa do provider. Gera dois lançamentos no ledger. A conta precisa declarar as duas moedas."
+      }
+    },
+    {
       "name": "Estorno (REVERSAL)",
       "request": {
         "method": "POST",

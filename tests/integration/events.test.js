@@ -64,6 +64,31 @@ describe('WITHDRAWAL flow', () => {
   })
 })
 
+describe('CONVERSION', () => {
+  it('converts between two currencies on the same account', async () => {
+    const c = createCompany()
+    const a = createAccount(c.id, { currencies: ['BRL', 'USD'] })
+    seedBalance(a.id, 'BRL', 100000)
+
+    const res = await postEvent({ type: 'CONVERSION', accountId: a.id, amount: 100000, currency: 'BRL', toCurrency: 'USD', idempotencyKey: 'cv1', description: 'cambio' })
+    expect(res.status).toBe(200)
+    expect(res.body.conversion.toCurrency).toBe('USD')
+    expect(res.body.balances.BRL.available).toBe(0)
+    expect(res.body.balances.USD.available).toBe(res.body.conversion.toAmount)
+
+    const statement = await request(app).get(`/accounts/${a.id}/statement`)
+    expect(statement.body.total).toBe(2) // one DEBIT (BRL) + one CREDIT (USD)
+  })
+
+  it('returns 422 when destination currency is not on the account', async () => {
+    const c = createCompany()
+    const a = createAccount(c.id, { currencies: ['BRL'] })
+    seedBalance(a.id, 'BRL', 100000)
+    const res = await postEvent({ type: 'CONVERSION', accountId: a.id, amount: 1000, currency: 'BRL', toCurrency: 'USD', idempotencyKey: 'cv2', description: 'cambio' })
+    expect(res.status).toBe(422)
+  })
+})
+
 describe('REVERSAL', () => {
   it('credits balance and returns REVERSAL ledger entry', async () => {
     const c = createCompany(); const a = createAccount(c.id)

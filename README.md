@@ -57,12 +57,15 @@ Valores são **sempre inteiros** na menor unidade da moeda (centavos para BRL/US
 | WITHDRAWAL_CREATED | available -= amount, blocked += amount | DEBIT |
 | WITHDRAWAL_CONFIRMED | blocked -= amount | nenhum |
 | WITHDRAWAL_FAILED | blocked -= amount, available += amount | CREDIT |
+| CONVERSION | source -= amount, destino += amount convertido | DEBIT + CREDIT |
 | REVERSAL | available += amount | REVERSAL |
 | ADJUSTMENT | available ± amount | ADJUSTMENT |
 
 Saque é em duas fases. Quando criado, o dinheiro sai de `available` e fica `blocked` — esse é o momento em que o DEBIT acontece. A confirmação só zera o `blocked`; o `available` não muda, então **não gero lançamento**. Se gerasse, teria um lançamento com `balanceBefore == balanceAfter` e quem somasse os DEBITs contaria o saque duas vezes. A confirmação é mudança de estado do saque, não movimento de dinheiro.
 
 `WITHDRAWAL_CONFIRMED` e `WITHDRAWAL_FAILED` exigem `referenceId`, que é o `idempotencyKey` do saque original, e validam que conta, moeda e valor batem com ele — senão um confirm poderia mexer no `blocked` da conta errada. `REVERSAL` pede `originalEventId` mas não exige que ele exista no store: um estorno pode referenciar transação histórica de antes deste sistema.
+
+`CONVERSION` é a operação da conta global: converte entre duas moedas da *mesma* conta. O `currency` é a moeda de origem (debitada) e `toCurrency` a de destino (creditada). A taxa de câmbio vem do provider externo (`simulateConversion`) — aqui essa chamada não é fire-and-forget, porque preciso do resultado dela; chamo antes de mexer no saldo, então uma falha do provider deixa o estado intacto. Gera dois lançamentos ligados ao mesmo evento: um DEBIT na origem e um CREDIT no destino. Se o valor convertido arredondar para zero, rejeito com 422 em vez de debitar a origem sem creditar nada.
 
 A idempotência é checada **antes de qualquer validação**. Se um evento já processado é reenviado (retry de rede) e a conta mudou de estado nesse meio tempo, validar primeiro faria o retry retornar erro para algo que já aconteceu. O contrato é: mesma chave, mesma resposta, sempre.
 

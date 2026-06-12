@@ -5,7 +5,7 @@ const { requireString, requirePositiveInt, requireOneOf } = require('../utils/va
 const ledgerService = require('./ledger.service')
 const externalProvider = require('../providers/external.fake')
 
-const VALID_TYPES = ['DEPOSIT_PAID', 'WITHDRAWAL_CREATED', 'WITHDRAWAL_CONFIRMED', 'WITHDRAWAL_FAILED', 'REVERSAL', 'ADJUSTMENT']
+const VALID_TYPES = ['DEPOSIT_PAID', 'WITHDRAWAL_CREATED', 'WITHDRAWAL_CONFIRMED', 'WITHDRAWAL_FAILED', 'CONVERSION', 'REVERSAL', 'ADJUSTMENT']
 
 // referenceId is the idempotencyKey of the original WITHDRAWAL_CREATED.
 // Account, currency and amount must match it, otherwise a confirm/fail could
@@ -22,7 +22,7 @@ function resolveWithdrawalReference(referenceId, { accountId, amount, currency }
 }
 
 function processEvent(data) {
-  const { type, accountId, amount, currency, idempotencyKey, description, referenceId, originalEventId, adjustmentType, reason } = data
+  const { type, accountId, amount, currency, toCurrency, idempotencyKey, description, referenceId, originalEventId, adjustmentType, reason } = data
 
   // check idempotency before validating: a processed retry must replay even if
   // the account state changed since it was first handled
@@ -41,16 +41,17 @@ function processEvent(data) {
   if (account.status !== 'active') throw new AppError('Account is not active', 422)
   if (!account.currencies.includes(currency)) throw new AppError(`Currency ${currency} is not supported by this account`, 422)
 
-  let ledgerEntry = null
+  const ledgerEntries = []
+  let conversion = null
 
   if (type === 'DEPOSIT_PAID') {
     const balanceBefore = account.balances[currency].available
     account.balances[currency].available += amount
-    ledgerEntry = ledgerService.appendEntry({
+    ledgerEntries.push(ledgerService.appendEntry({
       accountId, type: 'CREDIT', amount, currency,
       balanceBefore, balanceAfter: account.balances[currency].available,
       description, eventId: null, metadata: { source: 'external' },
-    })
+    }))
     try { externalProvider.simulateDeposit({ accountId, amount, currency }) } catch (_) {}
   }
 
@@ -59,11 +60,11 @@ function processEvent(data) {
     const balanceBefore = account.balances[currency].available
     account.balances[currency].available -= amount
     account.balances[currency].blocked += amount
-    ledgerEntry = ledgerService.appendEntry({
+    ledgerEntries.push(ledgerService.appendEntry({
       accountId, type: 'DEBIT', amount, currency,
       balanceBefore, balanceAfter: account.balances[currency].available,
       description, eventId: null, metadata: { source: 'external' },
-    })
+    }))
     try { externalProvider.simulateWithdrawal({ accountId, amount, currency }) } catch (_) {}
   }
 
@@ -80,22 +81,54 @@ function processEvent(data) {
     const balanceBefore = account.balances[currency].available
     account.balances[currency].blocked -= amount
     account.balances[currency].available += amount
-    ledgerEntry = ledgerService.appendEntry({
+    ledgerEntries.push(ledgerService.appendEntry({
       accountId, type: 'CREDIT', amount, currency,
       balanceBefore, balanceAfter: account.balances[currency].available,
       description, eventId: null, metadata: { source: 'external', referenceId },
-    })
+    }))
+  }
+
+  else if (type === 'CONVERSION') {
+    requireString(toCurrency, 'toCurrency')
+    if (toCurrency === currency) throw new AppError('toCurrency must differ from source currency', 400)
+    if (!account.currencies.includes(toCurrency)) throw new AppError(`Currency ${toCurrency} is not supported by this account`, 422)
+    if (account.balances[currency].available < amount) throw new AppError('Insufficient available balance', 422)
+
+    // the provider owns the FX rate, so this call is not fire-and-forget: we need
+    // its result. Called before mutating, so a provider failure leaves state clean.
+    const quote = externalProvider.simulateConversion({ fromCurrency: currency, toCurrency, amount })
+    if (quote.toAmount <= 0) throw new AppError('Conversion amount is too small for the current rate', 422)
+
+    const fromBefore = account.balances[currency].available
+    account.balances[currency].available -= amount
+    ledgerEntries.push(ledgerService.appendEntry({
+      accountId, type: 'DEBIT', amount, currency,
+      balanceBefore: fromBefore, balanceAfter: account.balances[currency].available,
+      description, eventId: null,
+      metadata: { source: 'external', conversion: { toCurrency, toAmount: quote.toAmount, rate: quote.rate } },
+    }))
+
+    const toBefore = account.balances[toCurrency].available
+    account.balances[toCurrency].available += quote.toAmount
+    ledgerEntries.push(ledgerService.appendEntry({
+      accountId, type: 'CREDIT', amount: quote.toAmount, currency: toCurrency,
+      balanceBefore: toBefore, balanceAfter: account.balances[toCurrency].available,
+      description, eventId: null,
+      metadata: { source: 'external', conversion: { fromCurrency: currency, fromAmount: amount, rate: quote.rate } },
+    }))
+
+    conversion = { fromCurrency: currency, fromAmount: amount, toCurrency, toAmount: quote.toAmount, rate: quote.rate }
   }
 
   else if (type === 'REVERSAL') {
     requireString(originalEventId, 'originalEventId')
     const balanceBefore = account.balances[currency].available
     account.balances[currency].available += amount
-    ledgerEntry = ledgerService.appendEntry({
+    ledgerEntries.push(ledgerService.appendEntry({
       accountId, type: 'REVERSAL', amount, currency,
       balanceBefore, balanceAfter: account.balances[currency].available,
       description, eventId: null, metadata: { source: 'external', originalEventId },
-    })
+    }))
   }
 
   else if (type === 'ADJUSTMENT') {
@@ -107,11 +140,11 @@ function processEvent(data) {
     const balanceBefore = account.balances[currency].available
     if (adjustmentType === 'CREDIT') account.balances[currency].available += amount
     else account.balances[currency].available -= amount
-    ledgerEntry = ledgerService.appendEntry({
+    ledgerEntries.push(ledgerService.appendEntry({
       accountId, type: 'ADJUSTMENT', amount, currency,
       balanceBefore, balanceAfter: account.balances[currency].available,
       description, eventId: null, metadata: { source: 'external', reason },
-    })
+    }))
   }
 
   const event = {
@@ -125,16 +158,17 @@ function processEvent(data) {
     processedAt: new Date().toISOString(),
   }
 
-  if (ledgerEntry) ledgerEntry.eventId = event.id
+  ledgerEntries.forEach(entry => { entry.eventId = event.id })
 
   const result = {
     eventId: event.id,
     idempotencyKey,
     status: 'processed',
-    ledgerEntryId: ledgerEntry ? ledgerEntry.id : null,
+    ledgerEntryId: ledgerEntries.length ? ledgerEntries[0].id : null,
     // snapshot the balances so a later event can't mutate this cached replay
     balances: structuredClone(account.balances),
   }
+  if (conversion) result.conversion = conversion
 
   event.result = result
   store.events.set(idempotencyKey, event)

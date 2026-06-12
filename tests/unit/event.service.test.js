@@ -9,6 +9,7 @@ jest.mock('../../src/storage/store', () => ({
 jest.mock('../../src/providers/external.fake', () => ({
   simulateDeposit: jest.fn(),
   simulateWithdrawal: jest.fn(),
+  simulateConversion: jest.fn(({ amount }) => ({ toAmount: Math.floor(amount * 0.19), rate: 0.19 })),
 }))
 
 const store = require('../../src/storage/store')
@@ -201,6 +202,80 @@ describe('WITHDRAWAL_FAILED', () => {
     eventService.processEvent(baseEvent({ type: 'WITHDRAWAL_FAILED', idempotencyKey: 'fail1', referenceId: 'wf1' }))
     const entries = store.ledger.get('acc_1')
     expect(entries[entries.length - 1].type).toBe('CREDIT')
+  })
+})
+
+// --- CONVERSION ---
+describe('CONVERSION', () => {
+  const externalProvider = require('../../src/providers/external.fake')
+
+  function makeMultiCurrencyAccount() {
+    return makeAccount('acc_1', {
+      currencies: ['BRL', 'USD'],
+      balances: { BRL: { available: 100000, blocked: 0 }, USD: { available: 0, blocked: 0 } },
+    })
+  }
+
+  it('debits source and credits destination at the provider rate', () => {
+    const acc = makeMultiCurrencyAccount()
+    eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'cv1', amount: 100000, currency: 'BRL', toCurrency: 'USD' }))
+    expect(acc.balances.BRL.available).toBe(0)
+    expect(acc.balances.USD.available).toBe(19000) // floor(100000 * 0.19)
+  })
+
+  it('generates a DEBIT on source and a CREDIT on destination', () => {
+    makeMultiCurrencyAccount()
+    eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'cv1', amount: 100000, currency: 'BRL', toCurrency: 'USD' }))
+    const entries = store.ledger.get('acc_1')
+    expect(entries).toHaveLength(2)
+    expect(entries[0]).toMatchObject({ type: 'DEBIT', currency: 'BRL', amount: 100000 })
+    expect(entries[1]).toMatchObject({ type: 'CREDIT', currency: 'USD', amount: 19000 })
+    expect(entries[0].eventId).toBe(entries[1].eventId) // both linked to the same event
+  })
+
+  it('returns a conversion summary with the rate', () => {
+    makeMultiCurrencyAccount()
+    const result = eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'cv1', amount: 100000, currency: 'BRL', toCurrency: 'USD' }))
+    expect(result.conversion).toEqual({ fromCurrency: 'BRL', fromAmount: 100000, toCurrency: 'USD', toAmount: 19000, rate: 0.19 })
+  })
+
+  it('throws 400 when toCurrency is missing', () => {
+    makeMultiCurrencyAccount()
+    expect(() => eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'cv1', currency: 'BRL' }))).toThrow(AppError)
+  })
+
+  it('throws 400 when toCurrency equals source currency', () => {
+    makeMultiCurrencyAccount()
+    expect(() => eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'cv1', currency: 'BRL', toCurrency: 'BRL' })))
+      .toThrow(new AppError('toCurrency must differ from source currency', 400))
+  })
+
+  it('throws 422 when destination currency is not supported by the account', () => {
+    makeMultiCurrencyAccount()
+    expect(() => eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'cv1', currency: 'BRL', toCurrency: 'USDT' })))
+      .toThrow(new AppError('Currency USDT is not supported by this account', 422))
+  })
+
+  it('throws 422 on insufficient source balance', () => {
+    makeMultiCurrencyAccount()
+    expect(() => eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'cv1', amount: 999999, currency: 'BRL', toCurrency: 'USD' })))
+      .toThrow(new AppError('Insufficient available balance', 422))
+  })
+
+  it('throws 422 when the converted amount rounds down to zero', () => {
+    makeMultiCurrencyAccount()
+    externalProvider.simulateConversion.mockReturnValueOnce({ toAmount: 0, rate: 0.19 })
+    expect(() => eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'cv1', amount: 1, currency: 'BRL', toCurrency: 'USD' })))
+      .toThrow(new AppError('Conversion amount is too small for the current rate', 422))
+  })
+
+  it('is idempotent on replay', () => {
+    const acc = makeMultiCurrencyAccount()
+    eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'dup', amount: 100000, currency: 'BRL', toCurrency: 'USD' }))
+    eventService.processEvent(baseEvent({ type: 'CONVERSION', idempotencyKey: 'dup', amount: 100000, currency: 'BRL', toCurrency: 'USD' }))
+    expect(acc.balances.BRL.available).toBe(0)
+    expect(acc.balances.USD.available).toBe(19000)
+    expect(store.ledger.get('acc_1')).toHaveLength(2)
   })
 })
 
