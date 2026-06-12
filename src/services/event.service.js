@@ -7,9 +7,9 @@ const externalProvider = require('../providers/external.fake')
 
 const VALID_TYPES = ['DEPOSIT_PAID', 'WITHDRAWAL_CREATED', 'WITHDRAWAL_CONFIRMED', 'WITHDRAWAL_FAILED', 'REVERSAL', 'ADJUSTMENT']
 
-// referenceId is the idempotencyKey of the original WITHDRAWAL_CREATED event.
-// The reference must match account, currency, and amount — otherwise a confirm/fail
-// could mutate blocked balance against the wrong withdrawal.
+// referenceId is the idempotencyKey of the original WITHDRAWAL_CREATED.
+// Account, currency and amount must match it, otherwise a confirm/fail could
+// move blocked balance against the wrong withdrawal.
 function resolveWithdrawalReference(referenceId, { accountId, amount, currency }) {
   requireString(referenceId, 'referenceId')
   const refEvent = store.events.get(referenceId)
@@ -24,7 +24,8 @@ function resolveWithdrawalReference(referenceId, { accountId, amount, currency }
 function processEvent(data) {
   const { type, accountId, amount, currency, idempotencyKey, description, referenceId, originalEventId, adjustmentType, reason } = data
 
-  // idempotency — check before any validation
+  // check idempotency before validating: a processed retry must replay even if
+  // the account state changed since it was first handled
   const cached = store.events.get(idempotencyKey)
   if (cached) return cached.result
 
@@ -70,7 +71,7 @@ function processEvent(data) {
     resolveWithdrawalReference(referenceId, { accountId, amount, currency })
     if (account.balances[currency].blocked < amount) throw new AppError('Insufficient blocked balance', 422)
     account.balances[currency].blocked -= amount
-    // no ledger entry — available did not change
+    // no ledger entry: available did not move, the DEBIT was already booked on create
   }
 
   else if (type === 'WITHDRAWAL_FAILED') {
@@ -131,8 +132,7 @@ function processEvent(data) {
     idempotencyKey,
     status: 'processed',
     ledgerEntryId: ledgerEntry ? ledgerEntry.id : null,
-    // deep copy: the cached idempotency result must reflect balances at processing
-    // time, not a live reference that later events would mutate
+    // snapshot the balances so a later event can't mutate this cached replay
     balances: structuredClone(account.balances),
   }
 

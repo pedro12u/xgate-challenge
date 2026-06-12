@@ -1,179 +1,95 @@
 # XGate Ledger API
 
-API de ledger financeiro com suporte a múltiplas moedas, eventos externos, transferências entre contas e ajustes manuais — construída com Node.js + Express e armazenamento em memória.
+Ledger financeiro multi-moeda em Node.js + Express, com armazenamento em memória. Cobre empresas, contas operacionais, saldo por moeda, eventos financeiros externos, transferências entre contas e ajustes manuais.
 
-## Como rodar
+## Rodando
 
 ```bash
 npm install
-npm start          # porta 3000 (node src/server.js)
-npm run dev        # modo desenvolvimento com nodemon
-npm test           # suite completa (jest)
-npm run test:coverage  # com relatório de cobertura
+npm start              # porta 3000
+npm run dev            # nodemon
+npm test               # jest
+npm run test:coverage  # com cobertura
 ```
 
-### Verificação rápida
+Sanity check rápido: `curl http://localhost:3000/health`.
 
-```bash
-curl http://localhost:3000/health
-# {"status":"ok","uptime":...}
-```
+## Endpoints
 
-## Rotas implementadas
+| Método | Path | Status | |
+|--------|------|--------|--|
+| GET  | /health | 200 | liveness |
+| POST | /companies | 201 | criar empresa |
+| GET  | /companies/:id | 200 | buscar empresa |
+| POST | /accounts | 201 | criar conta |
+| GET  | /accounts/:id | 200 | buscar conta |
+| GET  | /accounts/:id/balance | 200 | saldo atual |
+| GET  | /accounts/:id/statement | 200 | extrato paginado |
+| POST | /events | 200 | processar evento financeiro |
+| POST | /transfers | 201/200 | transferência (200 em replay idempotente) |
+| POST | /accounts/:id/adjustments | 201 | ajuste manual |
 
-| Método | Path | Status | Descrição |
-|--------|------|--------|-----------|
-| GET | /health | 200 | Liveness check |
-| POST | /companies | 201 | Criar empresa |
-| GET | /companies/:id | 200 | Buscar empresa |
-| POST | /accounts | 201 | Criar conta operacional |
-| GET | /accounts/:id | 200 | Buscar conta |
-| GET | /accounts/:id/balance | 200 | Saldo atual (snapshot) |
-| GET | /accounts/:id/statement | 200 | Extrato paginado |
-| POST | /events | 200 | Processar evento financeiro externo |
-| POST | /transfers | 201/200 | Transferência entre contas (201 criação, 200 replay) |
-| POST | /accounts/:id/adjustments | 201 | Ajuste manual de saldo |
+O extrato aceita `currency`, `from`, `to` (ISO 8601, ambos inclusivos), `limit` (padrão 50, teto 200) e `offset`.
 
-### Parâmetros do extrato (`GET /accounts/:id/statement`)
+## Modelo de dados
 
-| Param | Tipo | Descrição |
-|-------|------|-----------|
-| currency | string | Filtro por moeda |
-| from | ISO 8601 | Data inicial (inclusiva) |
-| to | ISO 8601 | Data final (inclusiva) |
-| limit | int | Máximo de entradas (padrão 50, máximo 200) |
-| offset | int | Pular N entradas para paginação |
+Tudo vive em quatro `Map` em memória (`src/storage/store.js`): `companies` e `accounts` por id, `ledger` por accountId (array de lançamentos), e `events` por idempotencyKey. Some quando o processo morre — é a premissa do desafio. `store.reset()` zera tudo entre os testes.
 
-## Como os dados são armazenados
+## Saldo: snapshot + ledger
 
-Quatro `Map` em memória em `src/storage/store.js`:
-
-| Map | Chave | Valor |
-|-----|-------|-------|
-| `companies` | `id` (UUID) | Objeto Company |
-| `accounts` | `id` (UUID) | Objeto Account |
-| `ledger` | `accountId` | Array de LedgerEntry |
-| `events` | `idempotencyKey` | Evento processado (com resultado cacheado) |
-
-Os dados existem apenas durante o processo. `store.reset()` limpa todos os Maps — usado em cada teste de integração via `beforeEach`.
-
-## Como funciona o ledger
-
-O ledger é **append-only**: cada movimentação financeira relevante gera uma `LedgerEntry` com:
-
-- `type`: CREDIT | DEBIT | TRANSFER_IN | TRANSFER_OUT | REVERSAL | ADJUSTMENT
-- `amount` e `currency`
-- `balanceBefore` / `balanceAfter` (referem-se ao saldo `available`)
-- `eventId`: UUID do evento de origem (para rastreabilidade cruzada)
-- `metadata`: objeto estruturado por tipo (ex: `{ source: 'external' }`, `{ counterpartAccountId: '...' }`)
-- `createdAt`: timestamp ISO 8601
-
-**Por que `WITHDRAWAL_CONFIRMED` não gera entrada de ledger?**
-
-O saldo `available` não muda nesse evento — apenas o `blocked` é decrementado. O DEBIT já foi registrado em `WITHDRAWAL_CREATED`. Criar uma entrada com `balanceBefore === balanceAfter` seria enganoso para auditoria e quebraria a invariante de que cada entrada reflete uma mutação real no saldo disponível.
-
-## Cálculo de saldo — snapshot + ledger
-
-O saldo é mantido como **snapshot materializado** diretamente no objeto `account.balances`:
+Cada conta carrega o saldo materializado (`account.balances[moeda] = { available, blocked }`), e toda movimentação também vira um lançamento append-only no ledger:
 
 ```json
-{
-  "BRL": { "available": 150000, "blocked": 30000 },
-  "USDT": { "available": 2000000, "blocked": 0 }
-}
+{ "BRL": { "available": 150000, "blocked": 30000 } }
 ```
 
-**Por que snapshot e não recalcular do ledger?**
+Mantive os dois de propósito. Só o snapshot me daria leitura O(1) mas nenhuma auditoria. Só o ledger (event sourcing puro) auditaria tudo, mas recalcular saldo somando lançamento por lançamento é O(n) — inviável quando a conta tem milhões de entradas. Com os dois eu leio saldo em O(1) e ainda tenho o histórico como fonte de verdade.
 
-`O(1)` vs `O(n)` para leituras de saldo. Em produção, uma conta pode ter milhões de entradas de ledger. Recalcular em tempo real tornaria a leitura de saldo proibitivamente lenta. O snapshot serve a leitura operacional; o ledger serve auditoria, rastreabilidade e reconciliação.
+O preço de manter os dois é o risco de divergência. Em memória ele não existe: snapshot e ledger são atualizados na mesma chamada síncrona, e como o Node é single-thread nada roda entre as duas escritas. Num banco real esse risco volta, e aí entra reconciliação periódica.
 
-A cada evento, snapshot e ledger são atualizados **na mesma chamada síncrona** — Node.js single-thread garante ausência de race conditions em memória.
+Valores são **sempre inteiros** na menor unidade da moeda (centavos para BRL/USD, 6 casas como inteiro para USDT/USDC). Float em dinheiro acumula erro de arredondamento e vira divergência contábil; a barreira de entrada rejeita qualquer `amount` não-inteiro com 400.
 
-## Eventos financeiros externos (`POST /events`)
+## Eventos financeiros (`POST /events`)
 
-### Tipos suportados
+| Tipo | Efeito | Lançamento |
+|------|--------|-----------|
+| DEPOSIT_PAID | available += amount | CREDIT |
+| WITHDRAWAL_CREATED | available -= amount, blocked += amount | DEBIT |
+| WITHDRAWAL_CONFIRMED | blocked -= amount | nenhum |
+| WITHDRAWAL_FAILED | blocked -= amount, available += amount | CREDIT |
+| REVERSAL | available += amount | REVERSAL |
+| ADJUSTMENT | available ± amount | ADJUSTMENT |
 
-| Tipo | Efeito no saldo | Entrada no ledger |
-|------|----------------|-------------------|
-| DEPOSIT_PAID | `available += amount` | CREDIT |
-| WITHDRAWAL_CREATED | `available -= amount`; `blocked += amount` | DEBIT |
-| WITHDRAWAL_CONFIRMED | `blocked -= amount` | nenhuma |
-| WITHDRAWAL_FAILED | `blocked -= amount`; `available += amount` | CREDIT |
-| REVERSAL | `available += amount` | REVERSAL |
-| ADJUSTMENT (CREDIT) | `available += amount` | ADJUSTMENT |
-| ADJUSTMENT (DEBIT) | `available -= amount` | ADJUSTMENT |
+Saque é em duas fases. Quando criado, o dinheiro sai de `available` e fica `blocked` — esse é o momento em que o DEBIT acontece. A confirmação só zera o `blocked`; o `available` não muda, então **não gero lançamento**. Se gerasse, teria um lançamento com `balanceBefore == balanceAfter` e quem somasse os DEBITs contaria o saque duas vezes. A confirmação é mudança de estado do saque, não movimento de dinheiro.
 
-### Campos obrigatórios
+`WITHDRAWAL_CONFIRMED` e `WITHDRAWAL_FAILED` exigem `referenceId`, que é o `idempotencyKey` do saque original, e validam que conta, moeda e valor batem com ele — senão um confirm poderia mexer no `blocked` da conta errada. `REVERSAL` pede `originalEventId` mas não exige que ele exista no store: um estorno pode referenciar transação histórica de antes deste sistema.
 
-| Campo | Tipos que requerem |
-|-------|-------------------|
-| `type` | todos |
-| `accountId` | todos |
-| `amount` | todos (inteiro positivo) |
-| `currency` | todos |
-| `idempotencyKey` | todos |
-| `description` | todos |
-| `referenceId` | WITHDRAWAL_CONFIRMED, WITHDRAWAL_FAILED — deve ser o `idempotencyKey` do evento `WITHDRAWAL_CREATED` original (não o `eventId` retornado pela API) |
-| `originalEventId` | REVERSAL — referência livre (não precisa existir no store; aceita eventos históricos) |
-| `adjustmentType` | ADJUSTMENT (CREDIT ou DEBIT) |
-| `reason` | ADJUSTMENT |
+A idempotência é checada **antes de qualquer validação**. Se um evento já processado é reenviado (retry de rede) e a conta mudou de estado nesse meio tempo, validar primeiro faria o retry retornar erro para algo que já aconteceu. O contrato é: mesma chave, mesma resposta, sempre.
 
-### Idempotência
+Operação em moeda que a conta não declarou é rejeitada com 422, nunca criada na hora — um typo do provedor (`BLR`) criaria saldo numa chave errada e o dinheiro sumiria de vista.
 
-Antes de qualquer processamento, verifica `store.events.has(idempotencyKey)`. Se existir, retorna o resultado cacheado sem reprocessar — protege contra retries e duplicatas de rede. O check ocorre **antes das validações** para garantir que um retry de um evento já processado nunca retorne erro.
+## Transferências (`POST /transfers`)
 
-### Política de moeda estrita
+Valido tudo antes de tocar em saldo (contas existem, ativas, moeda suportada por ambas, saldo suficiente). Só então debito a origem com um `TRANSFER_OUT` e, dentro de um try/catch, credito o destino com um `TRANSFER_IN`. Se o crédito falha, desfaço na mão: devolvo o valor à origem e removo o lançamento já feito.
 
-Operações em moedas não declaradas em `account.currencies` são rejeitadas com 422. Isso previne entradas de ledger "órfãs" em moedas que a conta não suporta oficialmente.
+Isso é seguro sem lock porque é tudo síncrono numa instância — não há `await` entre o débito e o crédito, então nenhuma outra request executa no meio. A garantia é efeito do single-thread, não escala para múltiplas instâncias: lá seria transação de banco com `SELECT FOR UPDATE`.
 
-## Transferência entre contas (`POST /transfers`)
-
-### Fluxo
-
-1. Validações upfront: ambas as contas ativas, saldo suficiente na origem, moeda suportada por ambas
-2. Debita conta A (`available -= amount`) e registra `TRANSFER_OUT` no ledger de A
-3. Credita conta B (`available += amount`) e registra `TRANSFER_IN` no ledger de B — dentro de um bloco `try/catch`
-4. Se o crédito falhar: rollback manual — restaura `available` de A, remove a última entrada do ledger de A com `pop()`
-5. Salva resultado em `store.events` com chave `trf:{idempotencyKey}` para idempotência
-
-### Idempotência em transferências
-
-O replay retorna HTTP 200 (vs 201 na criação). O `statusCode` é armazenado junto com o resultado no store para que o controller possa reproduzir exatamente a resposta original.
-
-### Por que o rollback manual é seguro?
-
-Node.js é single-threaded — não há mutação concorrente entre o débito e o crédito durante uma mesma chamada de função. Em produção com múltiplas instâncias, seria necessário lock distribuído (ex: Redis Redlock) ou transação de banco de dados.
+O replay idempotente devolve 200 (a criação devolve 201). Guardo o statusCode junto do resultado para o controller reproduzir a resposta original. A chave usa prefixo `trf:` para não colidir com o namespace dos eventos.
 
 ## Ajuste manual (`POST /accounts/:id/adjustments`)
 
-Destinado a operadores internos (não a sistemas externos). Diferenciado do evento ADJUSTMENT externo por:
-
-- Rota diferente (`/accounts/:id/adjustments` vs `/events`)
-- `metadata.source: 'manual'` na entrada de ledger (vs `'external'`)
-- **Sem idempotência por chave** — o controle fica na camada de operações; múltiplas chamadas geram múltiplas entradas no ledger
-
-`reason` é obrigatório para garantir rastreabilidade: cada ajuste deve ter justificativa registrada.
-
-## Decisões para evitar inconsistências
-
-| Decisão | Motivação |
-|---------|-----------|
-| **Nunca float** | Todos os valores são inteiros. BRL/USD em centavos, USDT/USDC como inteiro com 6 casas decimais (1 USDT = 1.000.000). Elimina erros de arredondamento de ponto flutuante |
-| **Idempotência por chave** | Eventos e transferências são idempotentes. Retries nunca processam duas vezes |
-| **Política de moeda estrita** | Operações rejeitadas se a moeda não está em `account.currencies` — previne entradas órfãs |
-| **Snapshot + ledger atômicos** | Atualizados na mesma chamada síncrona — sem divergência possível em memória single-thread |
-| **Ledger append-only** | Entradas nunca deletadas ou editadas — `eventId` liga cada entrada ao evento de origem |
-| **Rollback explícito em transferências** | Desfaz débito se crédito falhar — consistência garantida mesmo sem transação de BD |
+É para operador interno, não para sistema externo, e por isso difere do evento ADJUSTMENT: rota própria, `metadata.source: 'manual'` no lançamento, e sem idempotência por chave. Idempotency key protege contra retry automático de rede; operador clicando duas vezes é decisão humana, controlada na UI de operações. `reason` é obrigatório — nenhum ajuste mexe em dinheiro sem justificativa registrada no ledger.
 
 ## O que mudaria em produção
 
-| Componente | Solução em produção |
-|------------|---------------------|
-| **Armazenamento** | PostgreSQL com row-level locking (`SELECT FOR UPDATE`) para transferências; índices em `accountId`, `idempotencyKey`, `createdAt` |
-| **Idempotência** | Redis com TTL (ex: 24h) para chaves de eventos; UNIQUE constraint no banco como segunda linha de defesa |
-| **Eventos externos** | Kafka/SQS com particionamento por `accountId` — garante ordering por conta e elimina eventos fora de ordem |
-| **Concorrência em transferências** | Redis Redlock (lock distribuído por par de contas) ou serialização via fila por `accountId` |
-| **Autenticação/autorização** | JWT + RBAC — separação entre sistema externo, cliente final e operador interno |
-| **Observabilidade** | Structured logging (pino/winston), métricas (Prometheus), tracing distribuído (OpenTelemetry) |
-| **Event sourcing** | Considerar armazenar apenas eventos e reconstruir estado sob demanda — elimina divergência snapshot/ledger por design |
-| **Auditoria** | Tabela de audit log imutável com hash encadeado (similar a blockchain) para detectar adulteração |
+O ponto de ter separado tudo em camadas (rotas, controllers, services, store) é que essa migração mexe quase só na camada de estado:
+
+- **Postgres** como fonte de verdade, com `SELECT FOR UPDATE` nas duas contas da transferência (sempre na mesma ordem, contra deadlock).
+- **Redis com TTL** para idempotência, mais UNIQUE constraint no banco como segunda linha.
+- **Fila particionada por accountId** (Kafka/SQS) para os eventos externos — dá ordenação por conta de graça e resolve evento fora de ordem na infra.
+- **Reconciliação** periódica entre snapshot e ledger, já que o risco de divergência volta com I/O assíncrono.
+- Auth (JWT/RBAC separando sistema externo, cliente e operador) e observabilidade (logs estruturados, métricas, tracing).
+
+## Testes
+
+110 testes em duas camadas. Os unitários mockam o store e exercitam a lógica dos services isoladamente; os de integração sobem o app via supertest e batem nas rotas de verdade, com `store.reset()` a cada caso. O `jest.config.js` falha o build se a cobertura cair abaixo de 80% de branches.

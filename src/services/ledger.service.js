@@ -19,8 +19,8 @@ function appendEntry({ accountId, type, amount, currency, balanceBefore, balance
   return entry
 }
 
-// non-numeric input falls back to the default instead of producing NaN,
-// which would silently slice an empty page
+// fall back to the default on non-numeric input instead of letting NaN through,
+// which would slice an empty page
 function toInt(value, fallback) {
   const n = Number.parseInt(value, 10)
   return Number.isNaN(n) ? fallback : n
